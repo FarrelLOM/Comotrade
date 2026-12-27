@@ -15,7 +15,7 @@ export async function GET() {
       query(
         `SELECT wi.warehouse_id, wi.product_id, wi.stock
          FROM warehouse_inventory wi JOIN products p ON p.id = wi.product_id
-         WHERE p.is_active = TRUE ORDER BY p.name`,
+         ORDER BY p.name`,
       ),
     ]);
     return NextResponse.json({ warehouses, inventory }, { headers: { 'Cache-Control': 'private, no-store' } });

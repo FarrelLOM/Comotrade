@@ -1,10 +1,4 @@
--- FINAL DATABASE SCRIPT for MySQL 8+.
--- WARNING: this creates/reuses the schema and inserts a sample admin/products.
--- It does NOT drop any database or table. If you want a clean reset, DROP the
--- intended database manually first, then run this file. A manual DROP deletes
--- every user, order, payment, address, message, wallet entry, and product.
--- Verify DB_NAME and the selected server/schema before doing that.
-
+-- Active: 1798090332218@@gateway01.ap-southeast-1.prod.aws.tidbcloud.com@4000@CLAUDE_PROJECTS
 CREATE DATABASE IF NOT EXISTS CLAUDE_PROJECTS
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE CLAUDE_PROJECTS;
@@ -290,21 +284,6 @@ WHERE NOT EXISTS (SELECT 1 FROM products WHERE slug = 'arang-briket-kubus');
 -- Tandai baseline schema untuk migration runner Comotrade.
 INSERT IGNORE INTO schema_migrations (name) VALUES ('001_marketplace.sql'), ('002_username_phone_product_unit.sql');
 
-CREATE TABLE IF NOT EXISTS jubelio_shipment_events (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  shipment_attempt_id CHAR(36) NOT NULL,
-  event_at DATETIME(3) NOT NULL,
-  status_code VARCHAR(80) NOT NULL,
-  detail VARCHAR(1000) NULL,
-  source ENUM('webhook', 'reconcile', 'manual') NOT NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  CONSTRAINT fk_jubelio_event_attempt FOREIGN KEY (shipment_attempt_id)
-    REFERENCES jubelio_shipment_attempts(id) ON DELETE CASCADE,
-  UNIQUE KEY uq_jubelio_event_dedup (shipment_attempt_id, status_code, event_at),
-  INDEX idx_jubelio_events_attempt_time (shipment_attempt_id, event_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-
 CREATE TABLE IF NOT EXISTS jubelio_shipment_attempts (
   id CHAR(36) NOT NULL PRIMARY KEY,
   order_id CHAR(36) NOT NULL,
@@ -329,10 +308,24 @@ CREATE TABLE IF NOT EXISTS jubelio_shipment_attempts (
   error_message VARCHAR(500) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  CONSTRAINT fk_jubelio_attempt_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+  CONSTRAINT fk_jubelio_attempt_order FOREIGN KEY (order_id) REFERENCES orders(id),
   UNIQUE KEY uq_jubelio_attempt_order_no (order_id, attempt_no),
   UNIQUE KEY uq_jubelio_attempt_active_order (active_order_id),
   INDEX idx_jubelio_attempt_state_updated (state, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS jubelio_shipment_events (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shipment_attempt_id CHAR(36) NOT NULL,
+  event_at DATETIME(3) NOT NULL,
+  status_code VARCHAR(80) NOT NULL,
+  detail VARCHAR(1000) NULL,
+  source ENUM('webhook', 'reconcile', 'manual') NOT NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  CONSTRAINT fk_jubelio_event_attempt FOREIGN KEY (shipment_attempt_id)
+    REFERENCES jubelio_shipment_attempts(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_jubelio_event_dedup (shipment_attempt_id, status_code, event_at),
+  INDEX idx_jubelio_events_attempt_time (shipment_attempt_id, event_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS user_addresses (

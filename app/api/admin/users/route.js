@@ -15,11 +15,12 @@ export async function GET(request) {
        COALESCE(w.balance,0) AS wallet_balance
        FROM users u
        LEFT JOIN (SELECT user_id,SUM(amount) AS balance FROM wallet_transactions GROUP BY user_id) w ON w.user_id=u.id
-       WHERE (? = '' OR u.username LIKE ? OR u.full_name LIKE ? OR u.email LIKE ?)
+       WHERE u.role = 'user'
+       AND (? = '' OR u.username LIKE ? OR u.full_name LIKE ? OR u.email LIKE ?)
        ORDER BY u.created_at DESC LIMIT 100`,
       [term,like,like,like],
     );
-    return NextResponse.json({ users: rows });
+    return NextResponse.json({ users: rows }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Admin user listing failed:', error?.message);
     return NextResponse.json({ error: 'Daftar pelanggan belum tersedia.' }, { status: 503 });

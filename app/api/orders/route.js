@@ -25,7 +25,9 @@ export async function GET() {
     const isAdmin = user.role === 'admin';
     const { rows } = await query(
       `SELECT o.id, o.user_id, o.status, o.subtotal, o.shipping_cost, o.total,
-              o.shipping_address, o.customer_note, o.created_at, u.full_name AS customer_name,
+              o.shipping_address, o.customer_note,
+              ${isAdmin ? 'o.warehouse_id,w.name AS warehouse_name,o.carrier_shipping_cost,' : ''} o.created_at,
+              u.full_name AS customer_name,
               COALESCE((
                 SELECT JSON_ARRAYAGG(JSON_OBJECT(
                   'id', oi.id, 'product_id', oi.product_id, 'name', oi.product_name,
@@ -40,8 +42,7 @@ export async function GET() {
                 'state', js.state, 'jubelio_status', js.jubelio_status,
                 'attempt_id', js.id, 'carrier_price', js.carrier_price, 'price_drift', js.price_drift
               ) AS shipment,
-              p.status AS payment_status, p.payment_url, p.payment_method, p.payment_code, p.expires_at,
-              w.name AS warehouse_name
+              p.status AS payment_status, p.payment_url, p.payment_method, p.payment_code, p.expires_at
        FROM orders o JOIN users u ON u.id = o.user_id
        LEFT JOIN warehouses w ON w.id = o.warehouse_id
        LEFT JOIN shipments s ON s.order_id = o.id

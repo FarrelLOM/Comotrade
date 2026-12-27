@@ -374,6 +374,8 @@ export default function Home() {
       name: { id: item.name, en: item.name },
       category: item.category,
       image: item.image_url,
+      stock: Number(item.stock),
+      satuan: item.satuan || 'unit',
     }));
     return [...localProducts, ...remoteProducts];
   }, [databaseProducts]);
@@ -1011,6 +1013,11 @@ export default function Home() {
                               </div>
                               <div className={styles.cardBottom}>
                                 <h3 className={styles.itemName}>{item.name[lang]}</h3>
+                                {item.stock !== undefined && <p className={styles.itemStock}>
+                                  {Number(item.stock) > 0
+                                    ? `Stok ${item.stock} ${item.satuan || 'unit'}`
+                                    : 'Stok habis'}
+                                </p>}
                                 <div className={styles.itemOrnament} />
                               </div>
                             </div>

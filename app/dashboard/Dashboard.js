@@ -27,6 +27,17 @@ function makeProductSlug(value) {
     .toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
+function canFulfillFromWarehouse(order, warehouse, inventory) {
+  if (!warehouse.is_active) return false;
+  if (warehouse.id === order.warehouse_id) return true;
+  return order.items?.length > 0 && order.items.every((item) => {
+    const stock = inventory.find((entry) =>
+      entry.warehouse_id === warehouse.id && entry.product_id === item.product_id,
+    )?.stock;
+    return Number(stock) >= Number(item.quantity);
+  });
+}
+
 export default function Dashboard({ adminOnly = false, section = 'orders' }) {
   const { format } = useCurrency();
   const [adminSection, setAdminSection] = useState('products');
@@ -35,6 +46,7 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
   const [products, setProducts] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   const [warehouseInventory, setWarehouseInventory] = useState([]);
+  const [inventoryDrafts, setInventoryDrafts] = useState({});
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
   const [warehouseCoordinate, setWarehouseCoordinate] = useState('');
   const [warehouseAddress, setWarehouseAddress] = useState('');
@@ -47,6 +59,7 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
   const [walletCustomerId, setWalletCustomerId] = useState('');
   const [conversations, setConversations] = useState([]);
   const [error, setError] = useState('');
+  const [loadWarnings, setLoadWarnings] = useState({});
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [selectedConversation, setSelectedConversation] = useState('');
@@ -57,33 +70,50 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
   async function load() {
     const needsOrders = adminOnly || section === 'orders';
     const needsMessages = adminOnly || section === 'messages';
-    const [meResponse, ordersResponse, messagesResponse, productsResponse, customersResponse, warehousesResponse] = await Promise.all([
-      fetch('/api/auth/me'),
-      needsOrders ? fetch('/api/orders') : Promise.resolve(null),
-      needsMessages ? fetch('/api/messages') : Promise.resolve(null),
-      adminOnly ? fetch('/api/products') : Promise.resolve(null),
-      adminOnly ? fetch('/api/admin/users') : Promise.resolve(null),
-      adminOnly ? fetch('/api/admin/warehouses') : Promise.resolve(null),
+    const fetchPayload = async (url) => {
+      try {
+        const response = await fetch(url, { cache: 'no-store' });
+        const data = await response.json();
+        return { ok: response.ok, data, error: response.ok ? '' : data.error || `Permintaan ${url} gagal.` };
+      } catch {
+        return { ok: false, data: {}, error: `Tidak dapat terhubung untuk memuat ${url}.` };
+      }
+    };
+    const [meResult, ordersResult, messagesResult, productsResult, customersResult, warehousesResult] = await Promise.all([
+      fetchPayload('/api/auth/me'),
+      needsOrders ? fetchPayload('/api/orders') : Promise.resolve(null),
+      needsMessages ? fetchPayload('/api/messages') : Promise.resolve(null),
+      adminOnly ? fetchPayload('/api/products') : Promise.resolve(null),
+      adminOnly ? fetchPayload('/api/admin/users') : Promise.resolve(null),
+      adminOnly ? fetchPayload('/api/admin/warehouses') : Promise.resolve(null),
     ]);
-    const me = await meResponse.json();
-    if (!meResponse.ok || !me.user) throw new Error(me.error || 'Silakan login terlebih dahulu.');
+    const me = meResult.data;
+    if (!meResult.ok || !me.user) throw new Error(me.error || 'Silakan login terlebih dahulu.');
     if (adminOnly && me.user.role !== 'admin') throw new Error('Halaman ini khusus administrator.');
-    const orderData = ordersResponse ? await ordersResponse.json() : { orders: [] };
-    const messageData = messagesResponse ? await messagesResponse.json() : { conversations: [] };
-    const productData = productsResponse ? await productsResponse.json() : { products: [] };
-    const customerData = customersResponse ? await customersResponse.json() : { users: [] };
-    const warehouseData = warehousesResponse ? await warehousesResponse.json() : { warehouses: [], inventory: [] };
+    const orderData = ordersResult?.data || { orders: [] };
+    const messageData = messagesResult?.data || { conversations: [] };
+    const productData = productsResult?.data || { products: [] };
+    const customerData = customersResult?.data || { users: [] };
+    const warehouseData = warehousesResult?.data || { warehouses: [], inventory: [] };
     setUser(me.user);
-    if (ordersResponse && !ordersResponse.ok) throw new Error(orderData.error || 'Pesanan gagal dimuat.');
-    if (messagesResponse && !messagesResponse.ok) throw new Error(messageData.error || 'Pesan gagal dimuat.');
-    if (warehousesResponse && !warehousesResponse.ok) throw new Error(warehouseData.error || 'Gudang gagal dimuat.');
     setOrders(orderData.orders || []);
     setConversations(messageData.conversations || []);
-    setProducts(adminOnly ? (productData.products || []) : []);
-    setCustomers(customerData.users || []);
-    setWarehouses(adminOnly ? (warehouseData.warehouses || []) : []);
-    setWarehouseInventory(adminOnly ? (warehouseData.inventory || []) : []);
-    setSelectedWarehouseId((current) => current || warehouseData.warehouses?.find((warehouse) => warehouse.is_default)?.id || warehouseData.warehouses?.[0]?.id || '');
+    setProducts(adminOnly && productsResult?.ok ? (productData.products || []) : []);
+    setCustomers(adminOnly && customersResult?.ok ? (customerData.users || []) : []);
+    setWarehouses(adminOnly && warehousesResult?.ok ? (warehouseData.warehouses || []) : []);
+    setWarehouseInventory(adminOnly && warehousesResult?.ok ? (warehouseData.inventory || []) : []);
+    setSelectedWarehouseId((current) => {
+      const nextWarehouses = adminOnly && warehousesResult?.ok ? warehouseData.warehouses || [] : [];
+      if (nextWarehouses.some((warehouse) => warehouse.id === current)) return current;
+      return nextWarehouses.find((warehouse) => warehouse.is_default)?.id || nextWarehouses[0]?.id || '';
+    });
+    setLoadWarnings({
+      orders: ordersResult && !ordersResult.ok ? ordersResult.error : '',
+      messages: messagesResult && !messagesResult.ok ? messagesResult.error : '',
+      products: productsResult && !productsResult.ok ? productsResult.error : '',
+      customers: customersResult && !customersResult.ok ? customersResult.error : '',
+      warehouses: warehousesResult && !warehousesResult.ok ? warehousesResult.error : '',
+    });
   }
 
   useEffect(() => { load().catch((cause) => setError(cause.message)); }, [adminOnly, section]);
@@ -281,12 +311,18 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
   async function saveWarehouseInventory(event) {
     event.preventDefault();
     if (!selectedWarehouseId) return;
-    const form = new FormData(event.currentTarget);
     const inventory = warehouseProducts.map((product) => ({
       productId: product.id,
-      stock: Number(form.get(`stock-${product.id}`) || 0),
+      stock: Number(inventoryDrafts[`${selectedWarehouseId}:${product.id}`] ?? selectedWarehouseInventory.get(product.id) ?? 0),
     }));
-    await send(`/api/admin/warehouses/${selectedWarehouseId}/inventory`, { products: inventory }, 'PUT');
+    const warehouseId = selectedWarehouseId;
+    const result = await send(`/api/admin/warehouses/${warehouseId}/inventory`, { products: inventory }, 'PUT');
+    if (result) {
+      const prefix = `${warehouseId}:`;
+      setInventoryDrafts((current) => Object.fromEntries(
+        Object.entries(current).filter(([key]) => !key.startsWith(prefix)),
+      ));
+    }
   }
 
   async function addProductToWarehouse(event) {
@@ -296,6 +332,17 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
       products: [{ productId: productToAssign, stock: 0 }],
     }, 'PUT');
     if (result) setProductToAssign('');
+  }
+
+  function manageProductStock(productId) {
+    const linkedWarehouse = warehouses.find((warehouse) =>
+      warehouse.is_active && warehouseInventory.some((item) =>
+        item.product_id === productId && item.warehouse_id === warehouse.id,
+      ),
+    );
+    const activeWarehouse = linkedWarehouse || warehouses.find((warehouse) => warehouse.is_active);
+    if (activeWarehouse) setSelectedWarehouseId(activeWarehouse.id);
+    setAdminSection('warehouses');
   }
 
   async function resolveWarehouseAddress() {
@@ -420,6 +467,7 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
       {adminOnly && adminSection === 'warehouses' && user?.role === 'admin' && (() => {
         return <section className={styles.panel}>
           <div className={styles.panelToolbar}><div><span className={styles.sectionEyebrow}>PENGELOLAAN LOKASI</span><h2>Gudang & stok</h2><p className={styles.panelHint}>Atur alamat asal kiriman dan jumlah stok di setiap lokasi.</p></div><button type="button" className={styles.button} onClick={() => setSelectedWarehouseId('')}>＋ Tambah gudang</button></div>
+          {loadWarnings.warehouses && <p className={styles.error} role="alert">{loadWarnings.warehouses}</p>}
           <div className={styles.warehouseLayout}>
             <aside className={styles.warehouseSidebar}><strong>Lokasi tersimpan <span>{warehouses.length}</span></strong>
               {warehouses.length ? warehouses.map((warehouse) => <button type="button" key={warehouse.id} className={`${styles.warehouseOption} ${selectedWarehouseId === warehouse.id ? styles.warehouseOptionActive : ''}`} onClick={() => setSelectedWarehouseId(warehouse.id)}><span><b>{warehouse.name}</b><small>{warehouse.city_name || warehouse.address_line}</small></span><i className={warehouse.is_active ? styles.statusActive : styles.statusInactive}>{warehouse.is_active ? 'Aktif' : 'Nonaktif'}</i></button>) : <p className={styles.emptyHint}>Belum ada gudang. Tambahkan lokasi pertama.</p>}
@@ -445,9 +493,12 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
                 <div className={styles.warehouseActions}><button className={styles.button} disabled={busy}>{busy ? 'Menyimpan…' : selectedWarehouse ? 'Simpan perubahan' : '＋ Simpan gudang'}</button>{selectedWarehouse && selectedWarehouse.is_active && !selectedWarehouse.is_default && <button type="button" className={styles.dangerButton} disabled={busy} onClick={deactivateWarehouse}>Nonaktifkan</button>}</div>
               </form>
               {selectedWarehouse?.is_active && <section className={styles.inventoryForm}>
-                <div><h3>Produk di {selectedWarehouse.name}</h3><p className={styles.panelHint}>Hanya produk yang ditautkan ke gudang ini yang ditampilkan.</p></div>
+                <div><h3>Produk di {selectedWarehouse.name}</h3><p className={styles.panelHint}>Masukkan jumlah pada kolom angka untuk mengubah stok khusus gudang ini, lalu klik “Simpan stok”. Total semua gudang dihitung otomatis.</p></div>
                 {unassignedProducts.length > 0 && <form className={styles.attachProduct} onSubmit={addProductToWarehouse}><label>Tambahkan produk yang sudah ada<select value={productToAssign} onChange={(event) => setProductToAssign(event.target.value)} required><option value="">Pilih produk…</option>{unassignedProducts.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}</select></label><button className={styles.secondary} disabled={busy || !productToAssign}>＋ Tambahkan produk</button></form>}
-                {warehouseProducts.length ? <form onSubmit={saveWarehouseInventory}><div className={styles.inventoryList}>{warehouseProducts.map((product) => <label key={product.id}><span><strong>{product.name}</strong><small>Total semua gudang: {product.stock} {product.satuan || 'unit'}</small></span><input name={`stock-${product.id}`} type="number" min="0" max="2147483647" step="1" defaultValue={selectedWarehouseInventory.get(product.id) ?? 0} aria-label={`Stok ${product.name} di ${selectedWarehouse.name}`} /></label>)}</div><button className={styles.button} disabled={busy}>Simpan stok</button></form> : <p>Belum ada produk di gudang ini. Tambahkan produk baru atau tautkan produk yang sudah ada.</p>}
+                {warehouseProducts.length ? <form onSubmit={saveWarehouseInventory}><div className={styles.inventoryList}>{warehouseProducts.map((product) => {
+                  const inputKey = `${selectedWarehouseId}:${product.id}`;
+                  return <label key={inputKey}><span><strong>{product.name}</strong><small>Total semua gudang: {product.stock} {product.satuan || 'unit'}</small></span><input name={`stock-${product.id}`} type="number" min="0" max="2147483647" step="1" required value={inventoryDrafts[inputKey] ?? String(selectedWarehouseInventory.get(product.id) ?? 0)} onChange={(event) => setInventoryDrafts((current) => ({ ...current, [inputKey]: event.target.value }))} aria-label={`Stok ${product.name} di ${selectedWarehouse.name}`} /></label>;
+                })}</div><button className={styles.button} disabled={busy}>{busy ? 'Menyimpan…' : 'Simpan stok'}</button></form> : <p>Belum ada produk di gudang ini. Tambahkan produk baru atau tautkan produk yang sudah ada.</p>}
               </section>}
             </div>
           </div>
@@ -455,6 +506,7 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
       })()}
 
       {adminOnly && adminSection === 'products' && user?.role === 'admin' && <section className={styles.panel}><div className={styles.panelToolbar}><div><span className={styles.sectionEyebrow}>KATALOG TOKO</span><h2>Tambah produk</h2><p className={styles.panelHint}>Produk akan tercatat di gudang terpilih. Nama otomatis menjadi alamat halaman.</p></div></div>
+        {loadWarnings.products && <p className={styles.error} role="alert">{loadWarnings.products}</p>}
         <label className={styles.warehouseSelect}>Masukkan produk ke gudang<select value={selectedWarehouseId} onChange={(event) => setSelectedWarehouseId(event.target.value)}><option value="">Pilih gudang…</option>{activeWarehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}{warehouse.is_default ? ' · Utama' : ''}</option>)}</select></label>
         {!activeWarehouses.length ? <div className={styles.emptyState}><span>01</span><div><strong>Buat gudang terlebih dahulu</strong><p>Produk harus terdaftar pada lokasi gudang agar stok dan ongkir bisa dikelola.</p></div><button type="button" className={styles.button} onClick={() => setAdminSection('warehouses')}>＋ Buat gudang</button></div> : <form className={styles.productForm} onSubmit={createProduct}>
         <label className={styles.full}>Nama produk<input name="name" required maxLength="200" placeholder="Contoh: Cabai kering pilihan" /></label>
@@ -477,7 +529,7 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
         <form className={styles.productForm} onSubmit={(event) => updateProduct(event, product)}>
         <label className={styles.full}>Nama produk<input name="name" defaultValue={product.name} required /></label>
         <label>Kategori<input name="category" defaultValue={product.category} required /></label><label>Harga (IDR)<input name="price" type="number" min="0" step="1" defaultValue={product.price} required /></label>
-        <label>Total stok semua gudang<input name="stock" type="number" min="0" defaultValue={product.stock} readOnly /><small>Ubah jumlah dari menu Gudang.</small></label><label>Satuan<input name="satuan" defaultValue={product.satuan || 'unit'} required maxLength={40} /></label>
+        <div className={styles.stockManagement}><label>Total stok semua gudang<input name="stock" type="number" min="0" value={product.stock} readOnly /><small>Angka ini adalah total; stok diubah per lokasi gudang.</small></label><button type="button" className={styles.secondary} onClick={() => manageProductStock(product.id)}>Atur stok gudang</button></div><label>Satuan<input name="satuan" defaultValue={product.satuan || 'unit'} required maxLength={40} /></label>
         <label className={`${styles.full} ${styles.uploadField}`}>Ganti foto utama<input name="localImage" type="file" accept="image/*" /><small>Foto saat ini: {product.image_url ? 'tersimpan. Pilih file baru jika ingin mengganti.' : 'belum tersedia.'}</small></label>
         <details className={`${styles.formDisclosure} ${styles.full}`}><summary>Detail tambahan <span>Alamat halaman, ongkir, deskripsi, galeri</span></summary><div className={styles.formSubgrid}>
           <label>Slug halaman<input name="slug" defaultValue={product.slug} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required /></label><label>Asal produk<input name="origin" defaultValue={product.origin} /></label>
@@ -490,14 +542,22 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
         <div className={`${styles.formActions} ${styles.full}`}><button className={styles.button} disabled={busy}>{busy ? 'Mengunggah & menyimpan…' : 'Simpan perubahan'}</button><button className={styles.dangerButton} type="button" disabled={busy} onClick={() => { if (window.confirm(`Nonaktifkan produk “${product.name}”?`)) send(`/api/products/${encodeURIComponent(product.slug)}`, {}, 'DELETE'); }}>Nonaktifkan produk</button></div>
       </form></details>)}</div>}</section>}
 
-      {adminOnly && adminSection === 'customers' && user?.role === 'admin' && <section className={styles.panel}><h2>Pelanggan & wallet</h2><p className={styles.panelHint}>Cari pelanggan berdasarkan nama, username, atau email. Pilih pelanggan untuk mencatat mutasi saldo.</p><label className={styles.customerSearch}>Cari pelanggan<input value={customerQuery} onChange={(event)=>setCustomerQuery(event.target.value)} placeholder="Nama, username, atau email" /></label><div className={styles.customerList}>{customers.filter((customer)=>`${customer.full_name} ${customer.username} ${customer.email}`.toLowerCase().includes(customerQuery.toLowerCase())).map((customer)=><button type="button" className={walletCustomerId===customer.id?styles.customerSelected:styles.customerOption} key={customer.id} onClick={()=>setWalletCustomerId(customer.id)}><span><strong>{customer.full_name}</strong><small>@{customer.username} · {customer.email}</small></span><b>{format(customer.wallet_balance)}</b></button>)}</div>{walletCustomerId&&<form className={styles.inlineForm} onSubmit={adjustWallet}><select name="direction" defaultValue="credit"><option value="credit">Tambah saldo</option><option value="debit">Kurangi saldo</option></select><input name="amount" type="number" min="1" step="1" placeholder="Nominal IDR" required /><input name="description" placeholder="Alasan / referensi" minLength="3" maxLength="300" required /><button className={styles.button} disabled={busy}>Simpan mutasi</button></form>}</section>}
+      {adminOnly && adminSection === 'customers' && user?.role === 'admin' && <section className={styles.panel}><h2>Pelanggan & wallet</h2><p className={styles.panelHint}>Cari pelanggan berdasarkan nama, username, atau email. Pilih pelanggan untuk mencatat mutasi saldo.</p>{loadWarnings.customers && <p className={styles.error} role="alert">{loadWarnings.customers}</p>}<label className={styles.customerSearch}>Cari pelanggan<input value={customerQuery} onChange={(event)=>setCustomerQuery(event.target.value)} placeholder="Nama, username, atau email" /></label><div className={styles.customerList}>{customers.filter((customer)=>`${customer.full_name} ${customer.username} ${customer.email}`.toLowerCase().includes(customerQuery.toLowerCase())).map((customer)=><button type="button" className={walletCustomerId===customer.id?styles.customerSelected:styles.customerOption} key={customer.id} onClick={()=>setWalletCustomerId(customer.id)}><span><strong>{customer.full_name}</strong><small>@{customer.username} · {customer.email}</small></span><b>{format(customer.wallet_balance)}</b></button>)}</div>{!loadWarnings.customers && customers.length === 0 && <p>Belum ada akun pelanggan.</p>}{walletCustomerId&&<form className={styles.inlineForm} onSubmit={adjustWallet}><select name="direction" defaultValue="credit"><option value="credit">Tambah saldo</option><option value="debit">Kurangi saldo</option></select><input name="amount" type="number" min="1" step="1" placeholder="Nominal IDR" required /><input name="description" placeholder="Alasan / referensi" minLength="3" maxLength="300" required /><button className={styles.button} disabled={busy}>Simpan mutasi</button></form>}</section>}
 
-      {((adminOnly && adminSection === 'orders') || (!adminOnly && section === 'orders')) && <section className={styles.panel}><div className={styles.panelToolbar}><h2>{adminOnly ? 'Kelola pesanan' : 'Riwayat pesanan'}</h2>{adminOnly && <button className={styles.secondary} disabled={busy} onClick={reconcileShipments}>Rekonsiliasi tracking</button>}</div>{orders.length === 0 ? <p>Belum ada pesanan.</p> : <div className={styles.list}>{orders.map((order) => <article className={styles.order} key={order.id}>
+      {((adminOnly && adminSection === 'orders') || (!adminOnly && section === 'orders')) && <section className={styles.panel}><div className={styles.panelToolbar}><h2>{adminOnly ? 'Kelola pesanan' : 'Riwayat pesanan'}</h2>{adminOnly && <button className={styles.secondary} disabled={busy} onClick={reconcileShipments}>Rekonsiliasi tracking</button>}</div>{loadWarnings.orders && <p className={styles.error} role="alert">{loadWarnings.orders}</p>}{orders.length === 0 && !loadWarnings.orders ? <p>Belum ada pesanan.</p> : orders.length > 0 && <div className={styles.list}>{orders.map((order) => <article className={styles.order} key={order.id}>
         <div className={styles.orderHead}><strong>Pesanan #{order.id.slice(0, 8)}</strong><span>{order.status.replaceAll('_', ' ')}</span></div>
         {adminOnly && <p>Pelanggan: {order.customer_name}</p>}<p>Total: {format(order.total)} (perkiraan; tagihan pembayaran dalam IDR) · Pembayaran: {order.payment_status || 'pending'}</p><p>Alamat: {order.shipping_address}</p>
+        {adminOnly && order.payment_status === 'paid' && ['paid', 'processing'].includes(order.status) && !['CREATED','CREATING','UNKNOWN'].includes(order.shipment?.state) && <div className={styles.inlineForm}>
+          <label className={styles.warehouseSelect}>Gudang pemenuhan
+            <select value={order.warehouse_id || ''} disabled={busy} onChange={(event) => send(`/api/orders/${order.id}`, { warehouseId: event.target.value }, 'PATCH')}>
+              {warehouses.filter((warehouse) => canFulfillFromWarehouse(order, warehouse, warehouseInventory)).map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}
+            </select>
+          </label>
+          <small>Tarif logistik saat ini {format(order.carrier_shipping_cost)}. Ongkir pelanggan tetap sesuai checkout; selisih tarif ditanggung suplier.</small>
+        </div>}
         <ul>{order.items.map((item) => <li key={item.id}>{item.name} × {item.quantity} {item.satuan || 'unit'} — {format(item.line_total)}</li>)}</ul>
         {order.shipment?.tracking_number && <p className={styles.shipment}><img src="/Pictures/asset/shipment%20icon.png" alt="" />Pengiriman: {order.shipment.carrier} · Status {order.shipment.jubelio_status || order.shipment.state || order.status} · Resi {order.shipment.tracking_number} {order.shipment.tracking_url && <a href={order.shipment.tracking_url} target="_blank" rel="noreferrer">Lacak</a>}</p>}
-        {adminOnly && order.payment_status === 'paid' && !['CREATED','CREATING','UNKNOWN'].includes(order.shipment?.state) && <button className={styles.button} disabled={busy} onClick={() => createShipment(order.id)}>Buat resi Jubelio</button>}
+        {adminOnly && order.payment_status === 'paid' && order.status === 'processing' && !['CREATED','CREATING','UNKNOWN'].includes(order.shipment?.state) && <button className={styles.button} disabled={busy} onClick={() => createShipment(order.id)}>Buat resi Jubelio</button>}
         {adminOnly && order.shipment?.state && !order.shipment?.tracking_number && <p>Status resi Jubelio: {order.shipment.state}. Jangan ulangi request selama state aktif.</p>}
         {adminOnly && order.shipment?.state === 'CREATED' && <button className={styles.secondary} disabled={busy} onClick={() => cancelShipment(order.id)}>Batalkan resi</button>}
         {adminOnly && ['UNKNOWN','CREATING'].includes(order.shipment?.state) && <form className={styles.inlineForm} onSubmit={(event) => {event.preventDefault(); resolveShipment(order.id);}}><input aria-label="AWB hasil pemeriksaan Jubelio" placeholder="AWB dari dashboard Jubelio; kosongkan bila tidak terbit" value={resolutionAwbs[order.id] || ''} onChange={(event) => setResolutionAwbs({...resolutionAwbs,[order.id]:event.target.value})} /><button className={styles.button}>Selesaikan percobaan resi</button></form>}
@@ -510,7 +570,7 @@ export default function Dashboard({ adminOnly = false, section = 'orders' }) {
           {order.expires_at && <span>Batas pembayaran: {new Date(order.expires_at).toLocaleString('id-ID')}</span>}
         </div>}
         {!adminOnly && order.status === 'payment_review' && <p>Pembayaran sedang ditinjau.</p>}
-        {adminOnly && order.status === 'paid' && <button className={styles.button} disabled={busy} onClick={() => send(`/api/orders/${order.id}`, { status: 'processing' }, 'PATCH')}>Mulai proses pesanan</button>}
+        {adminOnly && order.status === 'paid' && <button className={styles.button} disabled={busy || !order.warehouse_id} onClick={() => send(`/api/orders/${order.id}`, { status: 'processing', warehouseId: order.warehouse_id }, 'PATCH')}>Konfirmasi gudang & mulai proses</button>}
         {adminOnly && ['pending_payment','payment_review'].includes(order.status) && <button className={styles.secondary} disabled={busy} onClick={() => send(`/api/orders/${order.id}`, { status: 'cancelled' }, 'PATCH')}>Batalkan pesanan belum dibayar</button>}
         {!adminOnly && order.status === 'delivered' && order.items.map((item) => <form className={styles.reviewForm} key={`review-${item.id}`} onSubmit={(event) => submitReview(event, item.id)}><span>Ulas {item.name}</span><select name="rating" defaultValue="6" aria-label="Rating"><option value="6">6 ★</option><option value="5">5 ★</option><option value="4">4 ★</option><option value="3">3 ★</option><option value="2">2 ★</option><option value="1">1 ★</option></select><input name="body" placeholder="Tulis ulasan" maxLength="3000" /><button className={styles.secondary}>Kirim ulasan</button></form>)}
         {!adminOnly && <button className={styles.secondary} onClick={() => { setSelectedConversation(''); setSelectedOrderId(order.id); setNotice(`Pesan baru terkait pesanan ${order.id.slice(0,8)}.`); }}>Hubungi suplier</button>}
